@@ -5,10 +5,12 @@
 import { unwrapVerifyAddressResponse } from '../utils/api-unwrap'
 import { buildAssistantHeaders, fetchWithFallback, resolveBackendBaseUrl } from '../utils/auth-headers'
 import {
+  checkCascaderAddressMatches,
   isCascaderPlaceholder,
   normalizeProvinceName,
   normalizeVnText,
   parseAddressComponents,
+  resolveOrderDimensions,
   resolveWeightKgAndQty,
   stripAdminPrefixes,
   type SpxOrderData,
@@ -20,17 +22,23 @@ import {
   fillSmartImport,
   findCascaderTrigger,
   findSmartImportInput,
+  getCurrentAddressType,
+  getDisplayedCascaderAddress,
   selectAddressSuggestionIfPresent,
   selectCascaderAddress,
 } from './spx/address-rpa'
 import {
   canRedirectToSingleOrder,
+  dispatchMouseClick,
   findAddressDetailField,
   findCodField,
   findNameField,
   findNotesField,
   findPhoneField,
+  findSpxConfirmModalButton,
+  findSpxSubmitOrderButton,
   isSpxLoginPage,
+  safelyClick,
   setAntDesignNumber,
   setInputValue,
   showCompletedBanner,
@@ -39,6 +47,7 @@ import {
 } from './spx/dom-helpers'
 import {
   fillSection4Goods,
+  findOrderDimensionInputs,
   findSection4Card,
   findSection4Inputs,
 } from './spx/goods-rpa'
@@ -111,6 +120,8 @@ async function enrichMissingGeoWithGemini(orderData: SpxOrderData) {
 
 function schedulePostFillVerification(orderData: SpxOrderData, finalCod: number) {
   const { weightKg: targetWeightKg, quantity: targetQty } = resolveWeightKgAndQty(orderData)
+  const { lengthCm: targetLengthCm, widthCm: targetWidthCm, heightCm: targetHeightCm } =
+    resolveOrderDimensions(orderData)
   const parseNumericInput = (val: string): number => {
     const cleaned = (val || '').replace(/,/g, '.').replace(/[^0-9.]/g, '')
     if (!cleaned) return NaN
@@ -165,6 +176,25 @@ function schedulePostFillVerification(orderData: SpxOrderData, finalCod: number)
             Math.abs(curTotalWeight - targetWeightKg) > 0.001
           ) {
             setAntDesignNumber(reInputs.totalWeightInp, targetWeightKg)
+          }
+        }
+        const dimInputs = findOrderDimensionInputs(curCard)
+        if (dimInputs.lengthInp && targetLengthCm) {
+          const curLen = parseNumericInput(dimInputs.lengthInp.value)
+          if (!Number.isFinite(curLen) || Math.abs(curLen - targetLengthCm) > 0.01) {
+            setAntDesignNumber(dimInputs.lengthInp, targetLengthCm)
+          }
+        }
+        if (dimInputs.widthInp) {
+          const curWidth = parseNumericInput(dimInputs.widthInp.value)
+          if (!Number.isFinite(curWidth) || curWidth <= 0 || Math.abs(curWidth - targetWidthCm) > 0.01) {
+            setAntDesignNumber(dimInputs.widthInp, targetWidthCm)
+          }
+        }
+        if (dimInputs.heightInp) {
+          const curHeight = parseNumericInput(dimInputs.heightInp.value)
+          if (!Number.isFinite(curHeight) || curHeight <= 0 || Math.abs(curHeight - targetHeightCm) > 0.01) {
+            setAntDesignNumber(dimInputs.heightInp, targetHeightCm)
           }
         }
       } catch { }
@@ -302,15 +332,68 @@ export async function fillSpxOrderForm(orderData: SpxOrderData, attempt = 1) {
 
     chrome.storage?.local?.remove(['pendingSpxOrder'])
     document.getElementById('bookstore-ai-spx-waiting-banner')?.remove()
-    showCompletedBanner(orderData, addrInfo.addressType, addrInfo)
+    showCompletedBanner(orderData, addrInfo.addressType, addrInfo, false)
 
-    // Theo dõi sau khi nhân viên bấm Tạo đơn để tự bắt mã vận đơn SPX thật & đồng bộ về Web Quản Lý
+    // Theo dõi để bắt mã vận đơn SPX thật & đồng bộ về Web Quản Lý
+    const willAutoSubmit = orderData.autoSubmitSpx !== false
     startSpxTrackingWatcher({
       orderCode: orderData.linkedOrderCode,
       recipientName: orderData.recipientName,
       recipientPhone: orderData.recipientPhone,
       createdAt: Date.now(),
+      ...(willAutoSubmit ? { submittedAt: Date.now() } : {}),
     })
+
+    if (willAutoSubmit) {
+      // Đợi các pass kiểm tra hậu kỳ (400/800/1400ms) và chụp ảnh màn hình hoàn tất trước khi bấm Tạo đơn
+      await sleep(1650)
+
+      const hasMismatchBanner = Boolean(document.getElementById('spx-ai-address-mismatch-banner'))
+      const finalPhoneVal = (findPhoneField()?.value || '').trim()
+      const finalNameVal = (findNameField()?.value || '').trim()
+      const finalDetailVal = (findAddressDetailField()?.value || '').trim()
+      const displayedCascader = getDisplayedCascaderAddress()
+      const actualMode = getCurrentAddressType()
+      const addrCheck = checkCascaderAddressMatches(
+        displayedCascader,
+        orderData.address || '',
+        { ...orderData, addressType: actualMode },
+      )
+
+      if (
+        !hasMismatchBanner &&
+        finalPhoneVal &&
+        finalNameVal &&
+        finalDetailVal &&
+        addrCheck.isMatch
+      ) {
+        const submitBtn = findSpxSubmitOrderButton()
+        if (submitBtn) {
+          console.log('[Bookstore AI] Đang tự động bấm nút Tạo đơn trên SPX:', submitBtn.textContent?.trim())
+          showCompletedBanner(orderData, addrInfo.addressType, addrInfo, true)
+          dispatchMouseClick(submitBtn)
+          safelyClick(submitBtn)
+
+          await sleep(900)
+          const confirmModalBtn = findSpxConfirmModalButton()
+          if (confirmModalBtn) {
+            console.log('[Bookstore AI] Đang bấm xác nhận modal Tạo đơn SPX:', confirmModalBtn.textContent?.trim())
+            dispatchMouseClick(confirmModalBtn)
+            safelyClick(confirmModalBtn)
+          }
+        } else {
+          console.warn('[Bookstore AI] Không tìm thấy nút Tạo đơn trên SPX để bấm tự động.')
+        }
+      } else {
+        console.warn('[Bookstore AI] Dừng tự động bấm Tạo đơn vì thông tin hoặc địa chỉ chưa khớp an toàn:', {
+          hasMismatchBanner,
+          finalPhoneVal,
+          finalNameVal,
+          finalDetailVal,
+          addrCheck,
+        })
+      }
+    }
   } catch (err) {
     console.error('[Bookstore AI] Lỗi nghiêm trọng khi tự động điền form SPX:', err)
   }

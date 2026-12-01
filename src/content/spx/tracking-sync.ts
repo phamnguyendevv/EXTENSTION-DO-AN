@@ -1,5 +1,7 @@
-import { unwrapResponseEnvelope } from '../../utils/api-unwrap'
-import { buildAssistantHeaders, fetchWithFallback, resolveBackendBaseUrl } from '../../utils/auth-headers'
+import {
+  postUpdateTrackingToBackend,
+  resolvePendingOrderCode,
+} from '../../utils/spx-tracking-sync'
 
 export interface ActiveSpxOrderSync {
   orderCode?: string
@@ -97,31 +99,53 @@ function showSyncedTrackingBanner(trackingCode: string, orderCode?: string, sync
 export async function syncCapturedTrackingToBackend(
   trackingCode: string,
   orderCode?: string,
-): Promise<boolean> {
-  if (!orderCode) return false
-  try {
-    const baseUrl = await resolveBackendBaseUrl()
-    const headers = await buildAssistantHeaders()
-    const payload = JSON.stringify({
-      orderCode,
-      trackingCode,
-      shippingMethod: 'Shopee Xpress (SPX)',
-    })
-
-    const res = await fetchWithFallback(
-      [`${baseUrl}/api/assistant/update-tracking`, `${baseUrl}/api/v1/assistant/update-tracking`],
-      () => ({ method: 'POST', headers, body: payload }),
-    )
-
-    if (res && res.ok) {
-      const json = await res.json().catch(() => null)
-      const inner = unwrapResponseEnvelope<Record<string, any>>(json)
-      return Boolean(inner?.success !== false)
-    }
-  } catch (err) {
-    console.warn('[Bookstore AI] Lỗi đồng bộ tracking SPX về backend:', err)
+): Promise<{ synced: boolean; orderCode?: string; error?: string }> {
+  const resolvedOrderCode = await resolvePendingOrderCode(orderCode)
+  if (!resolvedOrderCode) {
+    return { synced: false, error: 'Chưa có mã đơn hệ thống để gắn' }
   }
-  return false
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    try {
+      const bgRes = await new Promise<{
+        success?: boolean
+        orderCode?: string
+        error?: string
+      } | null>((resolve) => {
+        chrome.runtime.sendMessage(
+          {
+            action: 'SYNC_SPX_TRACKING_TO_BACKEND',
+            trackingCode,
+            orderCode: resolvedOrderCode,
+          },
+          (res) => {
+            if (chrome.runtime.lastError) {
+              resolve(null)
+              return
+            }
+            resolve(res || null)
+          },
+        )
+      })
+      if (bgRes) {
+        return {
+          synced: Boolean(bgRes.success),
+          orderCode: bgRes.orderCode || resolvedOrderCode,
+          error: bgRes.error,
+        }
+      }
+    } catch { }
+  }
+
+  const fallback = await postUpdateTrackingToBackend({
+    orderCode: resolvedOrderCode,
+    trackingCode,
+  })
+  return {
+    synced: fallback.synced,
+    orderCode: fallback.orderCode || resolvedOrderCode,
+    error: fallback.error,
+  }
 }
 
 let watcherCleanup: (() => void) | null = null
@@ -181,7 +205,7 @@ export function startSpxTrackingWatcher(syncInfo: ActiveSpxOrderSync) {
     // Ưu tiên 1: Modal / Notification / Result xác nhận tạo đơn thành công
     const priorityContainers = Array.from(
       document.querySelectorAll(
-        '.ant-modal, .ant-modal-content, .ant-notification-notice, .ant-message, .ant-result, [class*="success"]',
+        '.ant-modal, .ant-modal-content, .ant-notification-notice, .ant-message, .ant-result, [class*="success"], [class*="result"]',
       ),
     ) as HTMLElement[]
 
@@ -197,14 +221,20 @@ export function startSpxTrackingWatcher(syncInfo: ActiveSpxOrderSync) {
       }
     }
 
-    // Ưu tiên 2: Nếu đang ở bảng danh sách đơn, chỉ bắt dòng khớp SĐT hoặc Tên người nhận
+    // Ưu tiên 2: Bảng danh sách / bảng kết quả sau khi tạo đơn
     const tableRows = Array.from(
       document.querySelectorAll('table tr, .ant-table-row'),
     ) as HTMLElement[]
     if (tableRows.length > 0) {
+      const isSingleOrderPostSubmitPage =
+        !window.location.href.includes('single-order/create') && tableRows.length <= 3
+
       for (const row of tableRows) {
         const txt = row.innerText || row.textContent || ''
-        if (!doesRowMatchRecipient(txt, syncInfo.recipientName, syncInfo.recipientPhone)) {
+        if (
+          !isSingleOrderPostSubmitPage &&
+          !doesRowMatchRecipient(txt, syncInfo.recipientName, syncInfo.recipientPhone)
+        ) {
           continue
         }
         const found = extractSpxTrackingCodeFromText(txt)
@@ -213,14 +243,19 @@ export function startSpxTrackingWatcher(syncInfo: ActiveSpxOrderSync) {
           return
         }
       }
-      return
+      if (tableRows.length > 3) {
+        return
+      }
     }
 
-    // Ưu tiên 3: Trang chi tiết đơn (không có bảng danh sách)
+    // Ưu tiên 3: Trang chi tiết / kết quả tạo đơn thành công
     const detailContainers = Array.from(
-      document.querySelectorAll('[class*="detail"], main'),
+      document.querySelectorAll('[class*="detail"], [class*="order"], main'),
     ) as HTMLElement[]
     for (const el of detailContainers) {
+      if (el.closest('#bookstore-ai-spx-banner, #bookstore-ai-spx-tracking-sync-banner, #spx-ai-address-mismatch-banner')) {
+        continue
+      }
       const txt = el.innerText || el.textContent || ''
       const found = extractSpxTrackingCodeFromText(txt)
       if (found) {
@@ -234,28 +269,19 @@ export function startSpxTrackingWatcher(syncInfo: ActiveSpxOrderSync) {
     if (capturedCode) return
     capturedCode = trackingCode
 
-    let targetOrderCode = syncInfo.orderCode
-    if (!targetOrderCode) {
-      try {
-        const stored = (await chrome.storage.local.get(['lastCreatedOrder'])) as Record<string, any>
-        const lastOrder = stored?.lastCreatedOrder
-        if (
-          lastOrder?.orderCode &&
-          Date.now() - Number(lastOrder.createdAt || 0) < 30 * 60 * 1000
-        ) {
-          targetOrderCode = lastOrder.orderCode
-        }
-      } catch { }
-    }
-
-    const synced = await syncCapturedTrackingToBackend(trackingCode, targetOrderCode)
+    const targetOrderCode = await resolvePendingOrderCode(syncInfo.orderCode)
+    const syncResult = await syncCapturedTrackingToBackend(trackingCode, targetOrderCode)
+    const synced = syncResult.synced
+    const finalOrderCode = syncResult.orderCode || targetOrderCode
 
     await chrome.storage.local.set({
       lastCapturedSpxTracking: {
         trackingCode,
-        orderCode: targetOrderCode,
+        orderCode: finalOrderCode,
+        recipientPhone: syncInfo.recipientPhone,
         capturedAt: Date.now(),
         synced,
+        syncError: synced ? undefined : syncResult.error,
       },
     })
 
@@ -265,13 +291,13 @@ export function startSpxTrackingWatcher(syncInfo: ActiveSpxOrderSync) {
       chrome.storage.local.set({
         activeSpxOrderSync: {
           ...syncInfo,
-          orderCode: targetOrderCode,
+          orderCode: finalOrderCode,
           syncedTrackingCode: trackingCode,
         },
       })
     }
 
-    showSyncedTrackingBanner(trackingCode, targetOrderCode, synced)
+    showSyncedTrackingBanner(trackingCode, finalOrderCode, synced)
     cleanup()
   }
 

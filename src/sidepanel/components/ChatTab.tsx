@@ -78,6 +78,9 @@ interface ChatTabProps {
   onCopyReply: (text: string) => void
   createdOrderCode: string | null
   spxTrackingCode: string | null
+  spxTrackingSynced?: boolean
+  isLinkingTracking?: boolean
+  onRetrySyncTracking?: () => void
   webAppUrl: string
   isInfoComplete: boolean
   isCreatingOrder: boolean
@@ -120,6 +123,9 @@ export function ChatTab({
   onCopyReply,
   createdOrderCode,
   spxTrackingCode,
+  spxTrackingSynced = true,
+  isLinkingTracking = false,
+  onRetrySyncTracking,
   webAppUrl,
   isInfoComplete,
   isCreatingOrder,
@@ -422,29 +428,58 @@ export function ChatTab({
                 <div className="bg-white p-2 rounded border border-emerald-100">
                   <span className="text-[10px] text-slate-400 font-bold uppercase block">Vận đơn SPX</span>
                   <span className="font-bold text-xs text-amber-700">{spxTrackingCode || 'Chưa gắn'}</span>
+                  {spxTrackingCode && !spxTrackingSynced && (
+                    <span className="block text-[10px] font-semibold text-rose-600 mt-0.5">
+                      Chưa liên kết lên Web
+                    </span>
+                  )}
                 </div>
               </div>
 
-              <div className="pt-0.5 flex gap-2">
-                <a
-                  href={`${webAppUrl.replace(/\/+$/, '')}/orders`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-1.5 px-2 rounded flex items-center justify-center gap-1 transition-colors text-[11px] shadow-2xs"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  Xem trên Web Quản Lý
-                </a>
-                {spxTrackingCode && (
+              <div className="pt-0.5 space-y-1.5">
+                {createdOrderCode && spxTrackingCode && !spxTrackingSynced && onRetrySyncTracking && (
                   <button
-                    onClick={() => onGoToTracking(spxTrackingCode)}
-                    className="bg-amber-500 hover:bg-amber-600 text-white font-medium py-1.5 px-2.5 rounded flex items-center justify-center gap-1 transition-colors text-[11px] cursor-pointer shadow-2xs"
-                    title="Tra cứu hành trình vận đơn"
+                    type="button"
+                    onClick={onRetrySyncTracking}
+                    disabled={isLinkingTracking}
+                    className="w-full bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-bold py-1.5 px-3 rounded flex items-center justify-center gap-1.5 transition-colors text-xs cursor-pointer shadow-xs"
                   >
-                    <Truck className="w-3.5 h-3.5" />
-                    Tracking
+                    {isLinkingTracking ? 'Đang gắn mã vận đơn...' : `Gắn mã ${spxTrackingCode} vào ${createdOrderCode}`}
                   </button>
                 )}
+                {!spxTrackingCode && (
+                  <button
+                    type="button"
+                    onClick={onRpaFillSpx}
+                    className="w-full bg-linear-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-bold py-2 px-3 rounded flex items-center justify-center gap-1.5 transition-all text-xs cursor-pointer shadow-xs"
+                    title="Mở tab SPX, tự động điền thông tin đơn vừa tạo và giữ tab để kiểm tra"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-white" />
+                    🚀 Điền đơn vào SPX (Tự động điền & Giữ tab)
+                  </button>
+                )}
+
+                <div className="flex gap-2">
+                  <a
+                    href={`${webAppUrl.replace(/\/+$/, '')}/orders`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-1.5 px-2 rounded flex items-center justify-center gap-1 transition-colors text-[11px] shadow-2xs"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Xem trên Web Quản Lý
+                  </a>
+                  {spxTrackingCode && (
+                    <button
+                      onClick={() => onGoToTracking(spxTrackingCode)}
+                      className="bg-amber-500 hover:bg-amber-600 text-white font-medium py-1.5 px-2.5 rounded flex items-center justify-center gap-1 transition-colors text-[11px] cursor-pointer shadow-2xs"
+                      title="Tra cứu hành trình vận đơn"
+                    >
+                      <Truck className="w-3.5 h-3.5" />
+                      Tracking
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}

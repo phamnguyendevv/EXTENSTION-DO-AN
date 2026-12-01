@@ -68,6 +68,9 @@ export interface OrderDraft {
   detailAddress: string
   codAmount: number
   weightGram: number
+  widthCm: number
+  heightCm: number
+  lengthCm?: number
   notes: string
   addressType: 'OLD_3_LEVEL' | 'NEW_2_LEVEL'
 }

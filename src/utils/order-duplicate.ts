@@ -84,6 +84,30 @@ export async function readLocalRecentOrderByPhone(
   }
 }
 
+export function recordCreatedOrderLocally(
+  phone: string,
+  orderCode: string,
+  trackingCode: string | null,
+  total: number,
+  itemsSummary: string,
+): LocalRecentOrderEntry {
+  const now = Date.now()
+  const entry: LocalRecentOrderEntry = {
+    orderCode,
+    trackingCode,
+    total,
+    itemsSummary,
+    createdAt: now,
+  }
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    chrome.storage.local.set({
+      lastCreatedOrder: { orderCode, createdAt: now },
+    })
+  }
+  void saveLocalRecentOrderByPhone(phone, entry)
+  return entry
+}
+
 export async function saveLocalRecentOrderByPhone(
   phone: string,
   entry: LocalRecentOrderEntry,

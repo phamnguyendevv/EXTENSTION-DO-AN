@@ -1,4 +1,6 @@
 // Background Service Worker (Manifest V3)
+import { fetchSpxPublicTracking } from '../utils/spx-tracking'
+import { postUpdateTrackingToBackend } from '../utils/spx-tracking-sync'
 
 // Khi click vào icon extension trên toolbar -> Mở Side Panel
 chrome.runtime.onInstalled.addListener(() => {
@@ -104,4 +106,36 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true
   }
 
+  // Tra cứu hành trình trực tiếp từ API công khai của SPX bằng trình duyệt Chrome
+  if (request.action === 'FETCH_SPX_TRACKING') {
+    const trackingCode = String(request.trackingCode || '').trim().toUpperCase()
+    fetchSpxPublicTracking(trackingCode)
+      .then((result) => {
+        sendResponse({ success: Boolean(result), result })
+      })
+      .catch((err) => {
+        sendResponse({ success: false, error: err?.message || String(err) })
+      })
+    return true
+  }
+
+  // Đồng bộ mã vận đơn SPX vừa bắt được về Backend từ Service Worker (tránh lỗi Mixed Content / CORS trên trang https://spx.vn)
+  if (request.action === 'SYNC_SPX_TRACKING_TO_BACKEND') {
+    postUpdateTrackingToBackend({
+      orderCode: request.orderCode,
+      trackingCode: request.trackingCode,
+    })
+      .then((res) => {
+        sendResponse({
+          success: res.synced,
+          orderCode: res.orderCode,
+          trackingCode: res.trackingCode,
+          error: res.error,
+        })
+      })
+      .catch((err) => {
+        sendResponse({ success: false, error: err?.message || String(err) })
+      })
+    return true
+  }
 })

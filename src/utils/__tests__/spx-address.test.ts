@@ -10,6 +10,7 @@ import {
   normalizeProvinceName,
   normalizeVnText,
   parseAddressComponents,
+  resolveOrderDimensions,
   resolveWeightKgAndQty,
   sanitizeCrossProvinceGeo,
   stripAdminPrefixes,
@@ -253,5 +254,32 @@ describe('extractSpxTrackingCodeFromText', () => {
         '0987654321',
       ),
     ).toBe(false)
+  })
+})
+
+describe('resolveOrderDimensions', () => {
+  it('mặc định Chiều rộng 50cm và Chiều cao 5cm nếu không truyền', () => {
+    expect(
+      resolveOrderDimensions({
+        recipientName: 'A',
+        recipientPhone: '0901234567',
+        address: 'HN',
+        codAmount: 100000,
+      }),
+    ).toEqual({ lengthCm: undefined, widthCm: 50, heightCm: 5 })
+  })
+
+  it('giữ nguyên kích thước tùy chỉnh khi người dùng nhập giá trị hợp lệ', () => {
+    expect(
+      resolveOrderDimensions({
+        recipientName: 'A',
+        recipientPhone: '0901234567',
+        address: 'HN',
+        codAmount: 100000,
+        lengthCm: 30,
+        widthCm: 45,
+        heightCm: 8,
+      }),
+    ).toEqual({ lengthCm: 30, widthCm: 45, heightCm: 8 })
   })
 })

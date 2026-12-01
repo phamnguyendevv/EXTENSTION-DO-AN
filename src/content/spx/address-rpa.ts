@@ -38,10 +38,10 @@ function isRadioOptionChecked(lbl: HTMLElement): boolean {
   const radioInput = lbl.querySelector('input[type="radio"]') as HTMLInputElement | null
   return Boolean(
     radioInput?.checked ||
-      lbl.getAttribute('aria-checked') === 'true' ||
-      lbl.classList.contains('ant-radio-wrapper-checked') ||
-      lbl.className.includes('radio-checked') ||
-      lbl.querySelector('.ant-radio-checked, [class*="radio-checked"], [aria-checked="true"]') !== null,
+    lbl.getAttribute('aria-checked') === 'true' ||
+    lbl.classList.contains('ant-radio-wrapper-checked') ||
+    lbl.className.includes('radio-checked') ||
+    lbl.querySelector('.ant-radio-checked, [class*="radio-checked"], [aria-checked="true"]') !== null,
   )
 }
 
@@ -632,7 +632,7 @@ export function findSmartImportInput(): HTMLInputElement | HTMLTextAreaElement |
   return null
 }
 
-function getDisplayedCascaderAddress(): string {
+export function getDisplayedCascaderAddress(): string {
   const sec2 = findSectionContainer(['2. Địa chỉ người nhận', 'Địa chỉ người nhận']) || document.body
 
   const labels = Array.from(sec2.querySelectorAll('label, div, span')).filter((el) => {

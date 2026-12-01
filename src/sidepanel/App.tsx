@@ -32,7 +32,7 @@ import {
   extractOrderHintsFromChat,
   normalizePhoneKey,
   readLocalRecentOrderByPhone,
-  saveLocalRecentOrderByPhone,
+  recordCreatedOrderLocally,
 } from '../utils/order-duplicate'
 import {
   buildAssistantHeaders,
@@ -45,6 +45,8 @@ import {
   inferProvinceFromAddressText,
   isWardDistrictDuplicate,
 } from '../utils/spx-address'
+import { buildSpxTrackPageUrl, fetchSpxPublicTracking } from '../utils/spx-tracking'
+import { postUpdateTrackingToBackend } from '../utils/spx-tracking-sync'
 import {
   extractVnPhone,
   extractZaloFromDom,
@@ -96,9 +98,24 @@ export default function App() {
       chrome.storage.local.get(['backendUrl', 'webAppUrl'], (result: Record<string, any>) => {
         if (result?.backendUrl && typeof result.backendUrl === 'string') {
           setBackendUrlState(result.backendUrl)
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('bookstore_backend_url', result.backendUrl)
+          }
+        } else {
+          const localBackend =
+            typeof window !== 'undefined' ? localStorage.getItem('bookstore_backend_url') : null
+          if (localBackend) {
+            chrome.storage.local.set({ backendUrl: localBackend })
+          }
         }
         if (result?.webAppUrl && typeof result.webAppUrl === 'string') {
           setWebAppUrlState(result.webAppUrl)
+        } else {
+          const localWeb =
+            typeof window !== 'undefined' ? localStorage.getItem('bookstore_webapp_url') : null
+          if (localWeb) {
+            chrome.storage.local.set({ webAppUrl: localWeb })
+          }
         }
       })
     }
@@ -190,12 +207,20 @@ export default function App() {
     detailAddress: '',
     codAmount: 0,
     weightGram: 1000,
+    widthCm: 50,
+    heightCm: 5,
     notes: '',
     addressType: 'OLD_3_LEVEL',
   })
   const [isCreatingOrder, setIsCreatingOrder] = useState(false)
   const [createdOrderCode, setCreatedOrderCode] = useState<string | null>(null)
   const [spxTrackingCode, setSpxTrackingCode] = useState<string | null>(null)
+  const [spxTrackingSynced, setSpxTrackingSynced] = useState(true)
+  const [isLinkingTracking, setIsLinkingTracking] = useState(false)
+  const createdOrderCodeRef = useRef<string | null>(null)
+  useEffect(() => {
+    createdOrderCodeRef.current = createdOrderCode
+  }, [createdOrderCode])
   const [addressVerification, setAddressVerification] = useState<AddressVerificationResult | null>(null)
   const [isVerifyingAddress, setIsVerifyingAddress] = useState(false)
   const [duplicateCheck, setDuplicateCheck] = useState<DuplicateCheckResult | null>(null)
@@ -246,6 +271,20 @@ export default function App() {
   const [spxFilledData, setSpxFilledData] = useState<Record<string, any> | null>(null)
   const [spxScreenshotTime, setSpxScreenshotTime] = useState<number | null>(null)
   const [spxAddressAlert, setSpxAddressAlert] = useState<SpxAddressAlert | null>(null)
+  const [autoSubmitSpx, setAutoSubmitSpxState] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('bookstore_auto_submit_spx')
+      return saved === null ? true : saved === 'true'
+    }
+    return true
+  })
+
+  const setAutoSubmitSpx = (checked: boolean) => {
+    setAutoSubmitSpxState(checked)
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('bookstore_auto_submit_spx', String(checked))
+    }
+  }
 
   const dismissSpxAddressAlert = () => {
     setSpxAddressAlert(null)
@@ -262,6 +301,51 @@ export default function App() {
     return () => window.clearTimeout(timer)
   }, [spxAddressAlert])
 
+  const syncTrackingCodeWithOrder = useCallback(
+    async (targetOrderCode: string, targetTrackingCode: string): Promise<boolean> => {
+      const cleanOrder = targetOrderCode.trim().toUpperCase()
+      const cleanTrack = targetTrackingCode.trim().toUpperCase()
+      if (!cleanOrder || !cleanTrack) return false
+
+      setIsLinkingTracking(true)
+      try {
+        const baseUrl = backendUrl.replace(/\/+$/, '')
+        await ensureHostPermission(baseUrl)
+        const res = await postUpdateTrackingToBackend({
+          orderCode: cleanOrder,
+          trackingCode: cleanTrack,
+          baseUrl,
+        })
+        setSpxTrackingSynced(res.synced)
+
+        if (res.synced && typeof chrome !== 'undefined' && chrome.storage?.local) {
+          chrome.storage.local.get(['lastCapturedSpxTracking'], (stored) => {
+            const prev = (stored?.lastCapturedSpxTracking || {}) as Record<string, any>
+            chrome.storage.local.set({
+              lastCapturedSpxTracking: {
+                ...prev,
+                orderCode: cleanOrder,
+                trackingCode: cleanTrack,
+                synced: true,
+                syncError: undefined,
+              },
+            })
+          })
+          chrome.storage.local.remove(['activeSpxOrderSync'])
+        }
+        return res.synced
+      } finally {
+        setIsLinkingTracking(false)
+      }
+    },
+    [backendUrl],
+  )
+
+  const syncTrackingRef = useRef(syncTrackingCodeWithOrder)
+  useEffect(() => {
+    syncTrackingRef.current = syncTrackingCodeWithOrder
+  }, [syncTrackingCodeWithOrder])
+
   useEffect(() => {
     if (typeof chrome !== 'undefined' && chrome.storage) {
       const panelMountedAt = Date.now()
@@ -274,6 +358,7 @@ export default function App() {
           'lastSpxOrderData',
           'lastSpxScreenshotTime',
           'lastCapturedSpxTracking',
+          'lastCreatedOrder',
         ],
         (res) => {
           if (res?.lastSpxScreenshot) {
@@ -282,14 +367,29 @@ export default function App() {
             setSpxScreenshotTime(res.lastSpxScreenshotTime ? Number(res.lastSpxScreenshotTime) : null)
           }
           const captured = res?.lastCapturedSpxTracking as
-            | { trackingCode?: string; orderCode?: string; capturedAt?: number }
+            | { trackingCode?: string; orderCode?: string; capturedAt?: number; synced?: boolean }
+            | undefined
+          const lastOrder = res?.lastCreatedOrder as
+            | { orderCode?: string; createdAt?: number }
             | undefined
           if (
             captured?.trackingCode &&
             Date.now() - Number(captured.capturedAt || 0) < 30 * 60 * 1000
           ) {
+            const fallbackOrder =
+              lastOrder?.orderCode && Date.now() - Number(lastOrder.createdAt || 0) < 60 * 60 * 1000
+                ? lastOrder.orderCode
+                : undefined
+            const targetOrder = captured.orderCode || fallbackOrder
             setSpxTrackingCode(captured.trackingCode)
             setTrackingInput(captured.trackingCode)
+            setSpxTrackingSynced(Boolean(captured.synced))
+            if (targetOrder) {
+              setCreatedOrderCode((prev) => prev || targetOrder)
+              if (!captured.synced) {
+                void syncTrackingRef.current(targetOrder, captured.trackingCode)
+              }
+            }
           }
         },
       )
@@ -319,11 +419,59 @@ export default function App() {
             const captured = changes.lastCapturedSpxTracking.newValue as {
               trackingCode?: string
               orderCode?: string
+              recipientPhone?: string
               synced?: boolean
             }
             if (captured.trackingCode) {
-              setSpxTrackingCode(captured.trackingCode)
-              setTrackingInput(captured.trackingCode)
+              const trackedCode = captured.trackingCode
+              const targetOrder = captured.orderCode || createdOrderCodeRef.current || undefined
+              setSpxTrackingCode(trackedCode)
+              setTrackingInput(trackedCode)
+              setSpxTrackingSynced(Boolean(captured.synced))
+
+              if (targetOrder) {
+                setCreatedOrderCode((prev) => prev || targetOrder)
+              }
+
+              if (!captured.synced && targetOrder) {
+                void syncTrackingRef.current(targetOrder, trackedCode)
+              }
+
+              if (captured.recipientPhone && targetOrder) {
+                setLocalRecentOrder((prev) => {
+                  const next = prev
+                    ? { ...prev, trackingCode: trackedCode }
+                    : {
+                        orderCode: targetOrder,
+                        trackingCode: trackedCode,
+                        total: 0,
+                        itemsSummary: '',
+                        createdAt: Date.now(),
+                      }
+                  return next
+                })
+                recordCreatedOrderLocally(
+                  captured.recipientPhone,
+                  targetOrder,
+                  trackedCode,
+                  0,
+                  '',
+                )
+              }
+
+              setAnalyzedData((prev) => {
+                if (!prev) return prev
+                const currentReply = prev.suggestedReply || ''
+                if (currentReply.includes(trackedCode)) return prev
+                if (currentReply.includes('Mã đơn:')) {
+                  const updatedReply = currentReply.replace(
+                    /(• Mã đơn:[^\n]*)/,
+                    `$1\n• Mã vận đơn SPX: ${trackedCode}`,
+                  )
+                  return { ...prev, suggestedReply: updatedReply }
+                }
+                return prev
+              })
             }
           }
         }
@@ -421,6 +569,7 @@ export default function App() {
       if (isDifferentCustomer) {
         setCreatedOrderCode(null)
         setSpxTrackingCode(null)
+        setSpxTrackingSynced(true)
         setDuplicateCheck(null)
         setForceCreateConfirmed(false)
         nextSessionNonce()
@@ -618,6 +767,7 @@ export default function App() {
         setOrderDraft(nextDraft)
         setCreatedOrderCode(null)
         setSpxTrackingCode(null)
+        setSpxTrackingSynced(true)
         setForceCreateConfirmed(false)
         nextSessionNonce()
         setChatOrderHints(extractOrderHintsFromChat(rawChatText))
@@ -842,6 +992,7 @@ export default function App() {
   const handleReuseOrderForSpx = (match: DuplicateOrderMatch) => {
     setCreatedOrderCode(match.orderCode)
     setSpxTrackingCode(match.trackingCode || null)
+    setSpxTrackingSynced(true)
     setForceCreateConfirmed(false)
     void handleRpaFillSpxOrder(match.orderCode, match.trackingCode || undefined)
   }
@@ -963,26 +1114,21 @@ export default function App() {
 
       if (res.ok && created.orderCode) {
         setCreatedOrderCode(created.orderCode)
-        setSpxTrackingCode(created.trackingCode || null)
+        const finalTracking = created.trackingCode || currentTracking || null
+        setSpxTrackingCode(finalTracking)
+        setSpxTrackingSynced(true)
         setDuplicateCheck(null)
         setForceCreateConfirmed(false)
 
-        if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-          chrome.storage.local.set({
-            lastCreatedOrder: { orderCode: created.orderCode, createdAt: Date.now() },
-          })
-        }
-
         const totalVal = items.reduce((s, it) => s + Number(it.price || 0) * Number(it.quantity || 1), 0)
-        const localEntry: LocalRecentOrderEntry = {
-          orderCode: created.orderCode,
-          trackingCode: created.trackingCode || null,
-          total: totalVal,
-          itemsSummary: items.map((it) => `${it.title} (x${it.quantity})`).join(', '),
-          createdAt: Date.now(),
-        }
+        const localEntry = recordCreatedOrderLocally(
+          custPhone,
+          created.orderCode,
+          created.trackingCode || null,
+          totalVal,
+          items.map((it) => `${it.title} (x${it.quantity})`).join(', '),
+        )
         setLocalRecentOrder(localEntry)
-        void saveLocalRecentOrderByPhone(custPhone, localEntry)
 
         let autoMsg = `Dạ shop đã lên đơn thành công cho bạn rồi ạ!\n• Mã đơn: ${created.orderCode}`
         if (currentTracking) {
@@ -997,6 +1143,10 @@ export default function App() {
           setCopiedReply(true)
           setTimeout(() => setCopiedReply(false), 3000)
         } catch { }
+
+        if (!currentTracking && !created.trackingCode) {
+          await handleRpaFillSpxOrder(created.orderCode)
+        }
       } else {
         alert(`Tạo đơn thất bại: ${created.errorMessage}`)
       }
@@ -1165,6 +1315,10 @@ export default function App() {
 
     const weightGram = Number(orderDraft.weightGram) > 0 ? Number(orderDraft.weightGram) : 1000
     const weightKg = Math.max(0.1, Math.round((weightGram / 1000) * 100) / 100)
+    const widthCm = Number(orderDraft.widthCm) > 0 ? Number(orderDraft.widthCm) : 50
+    const heightCm = Number(orderDraft.heightCm) > 0 ? Number(orderDraft.heightCm) : 5
+    const lengthCm =
+      Number(orderDraft.lengthCm || 0) > 0 ? Number(orderDraft.lengthCm) : undefined
 
     const orderData = {
       recipientName: custName || customerZaloName || 'Khách hàng',
@@ -1183,12 +1337,16 @@ export default function App() {
       codAmount: currentCod,
       weightGram,
       weightKg,
+      widthCm,
+      heightCm,
+      lengthCm,
       notes: orderDraft.notes || `Bookstore AI (Khách: ${customerZaloName || custName || 'Khách hàng'})`,
       items: parsedItems,
       productName: combinedProductTitle,
       quantity: 1,
       productPrice: currentCod > 0 ? currentCod : primaryItem.price,
       linkedOrderCode: overrideOrderCode || createdOrderCode || undefined,
+      autoSubmitSpx,
     }
 
     const spxSingleOrderUrl = 'https://spx.vn/spx-admin/single-order/create'
@@ -1211,63 +1369,134 @@ export default function App() {
     }
   }
 
+  const fetchDirectSpxFromBrowser = async (
+    trackingCode: string,
+  ): Promise<TrackingResult | null> => {
+    const clean = trackingCode.trim().toUpperCase()
+    if (!clean) return null
+
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      const viaBg = await new Promise<TrackingResult | null>((resolve) => {
+        chrome.runtime.sendMessage(
+          { action: 'FETCH_SPX_TRACKING', trackingCode: clean },
+          (res: any) => {
+            if (chrome.runtime.lastError || !res?.success || !res?.result) {
+              resolve(null)
+            } else {
+              resolve(res.result as TrackingResult)
+            }
+          },
+        )
+      })
+      if (viaBg) return viaBg
+    }
+
+    return await fetchSpxPublicTracking(clean)
+  }
+
   const handleTrackSpx = async (overrideCode?: string) => {
     const code = (overrideCode ?? trackingInput).trim().toUpperCase()
     if (!code) return
     setIsTracking(true)
     setSyncTrackingMessage('')
     try {
-      const baseUrl = backendUrl.replace(/\/+$/, '')
-      await ensureHostPermission(baseUrl)
-      const headers = await buildAssistantHeaders()
-      const res = await fetchWithFallback(
-        [
-          `${baseUrl}/api/v1/shipping/spx/track/${encodeURIComponent(code)}`,
-          `${baseUrl}/api/assistant/track-spx/${encodeURIComponent(code)}`,
-        ],
-        () => ({ headers }),
-      )
+      let backendData: Record<string, any> | null = null
+      try {
+        const baseUrl = backendUrl.replace(/\/+$/, '')
+        await ensureHostPermission(baseUrl)
+        const headers = await buildAssistantHeaders()
+        const res = await fetchWithFallback(
+          [
+            `${baseUrl}/api/v1/shipping/spx/track/${encodeURIComponent(code)}`,
+            `${baseUrl}/api/assistant/track-spx/${encodeURIComponent(code)}`,
+          ],
+          () => ({ headers }),
+        )
 
-      if (res && res.ok) {
-        const json = await res.json().catch(() => null)
-        const data = unwrapTrackSpxResponse(json)
-        if (data) {
+        if (res && res.ok) {
+          const json = await res.json().catch(() => null)
+          backendData = unwrapTrackSpxResponse(json)
+        }
+      } catch (backendErr) {
+        console.warn('Tra cứu qua backend lỗi, chuyển sang tra trực tiếp SPX:', backendErr)
+      }
+
+      if (backendData && backendData.source === 'SPX_API') {
+        setTrackingResult({
+          success: backendData.success,
+          trackingCode: backendData.trackingCode || code,
+          carrierUrl: backendData.carrierUrl || buildSpxTrackPageUrl(code),
+          status: backendData.status || 'IN_TRANSIT',
+          statusText: backendData.statusText || 'Đang xử lý',
+          source: backendData.source,
+          message: backendData.message,
+          isDelivered: Boolean(backendData.isDelivered),
+          isReturned: Boolean(backendData.isReturned),
+          isCancelled: Boolean(backendData.isCancelled),
+          isFailed: Boolean(backendData.isFailed),
+          order: backendData.order,
+          checkpoints: (backendData.checkpoints || []).map((cp: any) => ({
+            time: cp.timeFormatted || cp.time || 'Vừa xong',
+            desc: cp.description || cp.status || '',
+            location: cp.location,
+          })),
+        })
+        return
+      }
+
+      const directTargetCode = (
+        backendData?.trackingCode || (!code.startsWith('ORD-') ? code : '')
+      )
+        .trim()
+        .toUpperCase()
+
+      if (directTargetCode) {
+        const directResult = await fetchDirectSpxFromBrowser(directTargetCode)
+        if (directResult) {
           setTrackingResult({
-            success: data.success,
-            trackingCode: data.trackingCode || (data.source === 'NOT_FOUND' ? code : ''),
-            carrierUrl:
-              data.carrierUrl || `https://spx.vn/track?tracking_number=${encodeURIComponent(code)}`,
-            status: data.status || 'IN_TRANSIT',
-            statusText: data.statusText || 'Đang xử lý',
-            source: data.source,
-            message: data.message,
-            isDelivered: Boolean(data.isDelivered),
-            isReturned: Boolean(data.isReturned),
-            isCancelled: Boolean(data.isCancelled),
-            isFailed: Boolean(data.isFailed),
-            order: data.order,
-            checkpoints: (data.checkpoints || []).map((cp: any) => ({
-              time: cp.timeFormatted || cp.time || 'Vừa xong',
-              desc: cp.description || cp.status || '',
-              location: cp.location,
-            })),
+            ...directResult,
+            order: backendData?.order || null,
           })
           return
         }
       }
 
+      if (backendData) {
+        setTrackingResult({
+          success: backendData.success,
+          trackingCode:
+            backendData.trackingCode || (backendData.source === 'NOT_FOUND' ? code : ''),
+          carrierUrl: backendData.carrierUrl || buildSpxTrackPageUrl(code),
+          status: backendData.status || 'IN_TRANSIT',
+          statusText: backendData.statusText || 'Đang xử lý',
+          source: backendData.source,
+          message: backendData.message,
+          isDelivered: Boolean(backendData.isDelivered),
+          isReturned: Boolean(backendData.isReturned),
+          isCancelled: Boolean(backendData.isCancelled),
+          isFailed: Boolean(backendData.isFailed),
+          order: backendData.order,
+          checkpoints: (backendData.checkpoints || []).map((cp: any) => ({
+            time: cp.timeFormatted || cp.time || 'Vừa xong',
+            desc: cp.description || cp.status || '',
+            location: cp.location,
+          })),
+        })
+        return
+      }
+
       setTrackingResult({
         success: false,
         trackingCode: code,
-        carrierUrl: `https://spx.vn/track?tracking_number=${encodeURIComponent(code)}`,
+        carrierUrl: buildSpxTrackPageUrl(code),
         status: 'UNKNOWN',
-        statusText: 'Chưa lấy được từ máy chủ',
+        statusText: 'Chưa lấy được từ máy chủ & SPX',
         source: 'DIRECT_LINK',
-        message: `Không lấy được dữ liệu từ máy chủ cho mã ${code}.`,
+        message: `Không lấy được dữ liệu tự động cho mã ${code}. Bạn có thể bấm "Xem trực tiếp trên spx.vn" để kiểm tra trên web SPX.`,
         checkpoints: [
           {
             time: 'Gợi ý',
-            desc: `Không lấy được dữ liệu từ máy chủ cho mã ${code}. Bạn có thể bấm "Xem trực tiếp trên spx.vn" bên dưới.`,
+            desc: `Chưa lấy được hành trình tự động cho mã ${code}. Hãy bấm "Mở spx.vn" hoặc "Xem trực tiếp trên spx.vn".`,
           },
         ],
       })
@@ -1276,7 +1505,7 @@ export default function App() {
       setTrackingResult({
         success: false,
         trackingCode: code,
-        carrierUrl: `https://spx.vn/track?tracking_number=${encodeURIComponent(code)}`,
+        carrierUrl: buildSpxTrackPageUrl(code),
         status: 'UNKNOWN',
         statusText: 'Chưa có thông tin vận đơn',
         source: 'DIRECT_LINK',
@@ -1423,6 +1652,13 @@ export default function App() {
             onCopyReply={handleCopyReply}
             createdOrderCode={createdOrderCode}
             spxTrackingCode={spxTrackingCode}
+            spxTrackingSynced={spxTrackingSynced}
+            isLinkingTracking={isLinkingTracking}
+            onRetrySyncTracking={() => {
+              if (createdOrderCode && spxTrackingCode) {
+                void syncTrackingCodeWithOrder(createdOrderCode, spxTrackingCode)
+              }
+            }}
             webAppUrl={webAppUrl}
             isInfoComplete={isInfoComplete}
             isCreatingOrder={isCreatingOrder}
@@ -1468,6 +1704,8 @@ export default function App() {
             onRpaFillSpx={() => {
               void handleRpaFillSpxOrder()
             }}
+            autoSubmitSpx={autoSubmitSpx}
+            onToggleAutoSubmitSpx={setAutoSubmitSpx}
             spxScreenshot={spxScreenshot}
             spxFilledData={spxFilledData}
             spxScreenshotTime={spxScreenshotTime}
@@ -1475,6 +1713,13 @@ export default function App() {
             activeCustomerPhone={activeCustomerPhone}
             createdOrderCode={createdOrderCode}
             spxTrackingCode={spxTrackingCode}
+            spxTrackingSynced={spxTrackingSynced}
+            isLinkingTracking={isLinkingTracking}
+            onRetrySyncTracking={() => {
+              if (createdOrderCode && spxTrackingCode) {
+                void syncTrackingCodeWithOrder(createdOrderCode, spxTrackingCode)
+              }
+            }}
             webAppUrl={webAppUrl}
             duplicateCheck={duplicateCheck}
             isCheckingDuplicate={isCheckingDuplicate}

@@ -196,7 +196,7 @@ export function setInputValue(input: HTMLElement | null, value: string | number)
   if (nativeInputValueSetter && (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)) {
     nativeInputValueSetter.call(input, strVal)
   } else if ('value' in input) {
-    ;(input as any).value = strVal
+    ; (input as any).value = strVal
   }
 
   input.dispatchEvent(new Event('focus', { bubbles: true }))
@@ -279,7 +279,7 @@ export function safelyClick(el: Element | null | undefined): boolean {
 
   try {
     if (typeof (el as any).click === 'function') {
-      ;(el as any).click()
+      ; (el as any).click()
       return true
     }
   } catch { }
@@ -653,10 +653,77 @@ export function showAddressMismatchAlert(inputText: string, displayedCascader: s
   }, 30000)
 }
 
+export function findSpxSubmitOrderButton(): HTMLButtonElement | null {
+  const buttons = Array.from(
+    document.querySelectorAll('button, [role="button"]'),
+  ).filter((el) => isElementVisible(el)) as HTMLButtonElement[]
+
+  const exactSubmitTexts = [
+    'tạo đơn',
+    'tạo đơn hàng',
+    'gửi đơn',
+    'xác nhận tạo đơn',
+    'create order',
+    'submit',
+  ]
+  const forbiddenTexts = ['tự động điền', 'hủy', 'quay lại', 'lưu nháp', 'đóng', 'xóa']
+
+  const candidates = buttons.filter((btn) => {
+    if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false
+    const txt = (btn.textContent || '').trim().toLowerCase().replace(/\s+/g, ' ')
+    if (!txt || txt.length > 35) return false
+    if (forbiddenTexts.some((f) => txt.includes(f))) return false
+    return exactSubmitTexts.some((t) => txt === t || txt.startsWith(`${t} `))
+  })
+
+  if (candidates.length === 0) return null
+
+  candidates.sort((a, b) => {
+    const score = (el: HTMLElement) => {
+      let s = 0
+      if (el.getAttribute('type') === 'submit') s += 10
+      if (el.className.includes('ant-btn-primary') || el.className.includes('primary')) s += 8
+      if (el.closest('[class*="footer"], [class*="submit"], [class*="action"]')) s += 5
+      return s
+    }
+    return score(b) - score(a)
+  })
+
+  return candidates[0]
+}
+
+export function findSpxConfirmModalButton(): HTMLButtonElement | null {
+  const modals = Array.from(
+    document.querySelectorAll('.ant-modal:not(.ant-modal-hidden), .ant-modal-confirm'),
+  ).filter((el) => isElementVisible(el)) as HTMLElement[]
+
+  for (const modal of modals) {
+    const modalText = (modal.textContent || '').toLowerCase()
+    if (modalText.includes('lỗi') || modalText.includes('thất bại') || modalText.includes('không đủ')) {
+      continue
+    }
+    const btns = Array.from(modal.querySelectorAll('button')).filter(
+      (b) => isElementVisible(b) && !b.disabled,
+    ) as HTMLButtonElement[]
+    const primary = btns.find((b) => {
+      const t = (b.textContent || '').trim().toLowerCase()
+      return (
+        (b.className.includes('ant-btn-primary') || t === 'xác nhận' || t === 'đồng ý' || t === 'ok') &&
+        !t.includes('hủy') &&
+        !t.includes('đóng')
+      )
+    })
+    if (primary) return primary
+  }
+
+  return null
+}
+
 export function showCompletedBanner(
   orderData: SpxOrderData,
   addressType: 'OLD_3_LEVEL' | 'NEW_2_LEVEL',
   addrInfo: { province: string; district?: string; ward?: string; detailAddress: string },
+  autoSubmitted = false,
 ) {
   const existing = document.getElementById('bookstore-ai-spx-banner')
   if (existing) existing.remove()
@@ -697,8 +764,8 @@ export function showCompletedBanner(
       <div style="display: flex; align-items: center; gap: 6px; font-weight: 800; color: #047857; font-size: 13px;">
         <span>⚡ Bookstore AI — Điền SPX hoàn tất</span>
       </div>
-      <span style="background: #fef3c7; color: #92400e; font-size: 10px; font-weight: 800; padding: 3px 8px; border-radius: 4px; border: 1px solid #fde68a;">
-        🛑 Chưa bấm tạo đơn
+      <span style="background: ${autoSubmitted ? '#dcfce7' : '#fef3c7'}; color: ${autoSubmitted ? '#166534' : '#92400e'}; font-size: 10px; font-weight: 800; padding: 3px 8px; border-radius: 4px; border: 1px solid ${autoSubmitted ? '#86efac' : '#fde68a'};">
+        ${autoSubmitted ? '🚀 Đã tự động bấm Tạo đơn' : '🛑 Chưa bấm tạo đơn'}
       </span>
     </div>
 
@@ -715,7 +782,7 @@ export function showCompletedBanner(
 
     <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
       <span style="color: #047857; font-weight: 700; font-size: 11px; display: flex; align-items: center; gap: 4px;">
-        <span>🟢 Giữ nguyên tab để bạn kiểm tra & tự bấm Tạo đơn</span>
+        <span>${autoSubmitted ? '🟢 Đã bấm Tạo đơn — Đang bắt mã vận đơn SPX để lưu về hệ thống...' : '🟢 Giữ nguyên tab để bạn kiểm tra & tự bấm Tạo đơn'}</span>
       </span>
       <button id="spx-btn-dismiss-completed" style="background: #047857; border: none; color: white; padding: 5px 12px; border-radius: 6px; font-size: 11px; font-weight: 700; cursor: pointer;">
         ✕ Đóng bảng này

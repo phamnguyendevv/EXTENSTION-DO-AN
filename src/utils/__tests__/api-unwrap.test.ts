@@ -155,6 +155,8 @@ describe('formatCleanCustomerAddress & buildOrderDraftFromAnalysis', () => {
         detailAddress: '',
         codAmount: 0,
         weightGram: 500,
+        widthCm: 0,
+        heightCm: 0,
         notes: '',
         addressType: 'OLD_3_LEVEL',
       },
@@ -168,6 +170,8 @@ describe('formatCleanCustomerAddress & buildOrderDraftFromAnalysis', () => {
     expect(draft.province).toBe('Hà Nội')
     expect(draft.codAmount).toBe(205000)
     expect(draft.weightGram).toBe(500)
+    expect(draft.widthCm).toBe(50)
+    expect(draft.heightCm).toBe(5)
   })
 })
 

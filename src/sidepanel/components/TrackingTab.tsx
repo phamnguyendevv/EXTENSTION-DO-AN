@@ -1,5 +1,6 @@
 import { ExternalLink, Info, RefreshCw, Search } from 'lucide-react'
 import type { TrackingResult } from '../../types/assistant'
+import { buildSpxTrackPageUrl } from '../../utils/spx-tracking'
 
 interface TrackingTabProps {
   trackingInput: string
@@ -43,6 +44,13 @@ function getSourceBadge(source?: string) {
     return (
       <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
         Dữ liệu thực từ SPX
+      </span>
+    )
+  }
+  if (source === 'SPX_DIRECT') {
+    return (
+      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+        Tra cứu trực tiếp SPX
       </span>
     )
   }
@@ -94,11 +102,21 @@ export function TrackingTab({
           <button
             onClick={onTrack}
             disabled={isTracking}
-            className="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0"
+            className="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0"
           >
             <Search className={`w-3.5 h-3.5 ${isTracking ? 'animate-spin' : ''}`} />
             {isTracking ? 'Đang tra...' : 'Tra cứu'}
           </button>
+          <a
+            href={buildSpxTrackPageUrl(trackingInput)}
+            target="_blank"
+            rel="noreferrer"
+            className="bg-amber-500 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded text-xs font-medium flex items-center gap-1 shrink-0"
+            title="Mở trang tra cứu chính thức của SPX Express trong tab mới"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            spx.vn
+          </a>
         </div>
       </div>
 

@@ -11,6 +11,9 @@ export interface SpxOrderData {
   codAmount: number
   weightGram?: number
   weightKg?: number | string
+  widthCm?: number | string
+  heightCm?: number | string
+  lengthCm?: number | string
   notes?: string
   addressType?: 'OLD_3_LEVEL' | 'NEW_2_LEVEL'
   province?: string
@@ -22,6 +25,7 @@ export interface SpxOrderData {
   quantity?: number
   productPrice?: number
   linkedOrderCode?: string
+  autoSubmitSpx?: boolean
   createdAt?: number
 }
 
@@ -147,8 +151,8 @@ export function isWardDistrictDuplicate(ward: string, district: string): boolean
   const normDist = normalizeVnText(stripAdminPrefixes(district))
   return Boolean(
     normWard &&
-      normDist &&
-      (normWard === normDist || normWard.includes(normDist) || normDist.includes(normWard)),
+    normDist &&
+    (normWard === normDist || normWard.includes(normDist) || normDist.includes(normWard)),
   )
 }
 
@@ -217,12 +221,12 @@ export function parseAddressComponents(orderData: SpxOrderData): ParsedSpxAddres
   // 2. Phân loại loại hình địa chỉ: CŨ (3 cấp: có quận/huyện) vs MỚI (2 cấp: chỉ tỉnh - xã)
   const hasDistrict = Boolean(
     dist ||
-      rawLower.includes('quận') ||
-      rawLower.includes('huyện') ||
-      rawLower.includes('thị xã') ||
-      rawLower.includes('q.') ||
-      rawLower.includes('h.') ||
-      rawLower.includes('tx.'),
+    rawLower.includes('quận') ||
+    rawLower.includes('huyện') ||
+    rawLower.includes('thị xã') ||
+    rawLower.includes('q.') ||
+    rawLower.includes('h.') ||
+    rawLower.includes('tx.'),
   )
 
   let detectedType: 'OLD_3_LEVEL' | 'NEW_2_LEVEL' =
@@ -355,6 +359,23 @@ export function resolveWeightKgAndQty(orderData: SpxOrderData): { weightKg: numb
   const quantity = rawQty > 0 ? Math.max(1, Math.round(rawQty)) : 1
 
   return { weightKg, quantity }
+}
+
+/** Resolve parcel dimensions in cm, defaulting width to 50cm and height to 5cm. */
+export function resolveOrderDimensions(orderData: SpxOrderData): {
+  lengthCm?: number
+  widthCm: number
+  heightCm: number
+} {
+  const rawLength = Number(orderData.lengthCm || 0)
+  const rawWidth = Number(orderData.widthCm || 0)
+  const rawHeight = Number(orderData.heightCm || 0)
+
+  const lengthCm = rawLength > 0 && Number.isFinite(rawLength) ? rawLength : undefined
+  const widthCm = rawWidth > 0 && Number.isFinite(rawWidth) ? rawWidth : 50
+  const heightCm = rawHeight > 0 && Number.isFinite(rawHeight) ? rawHeight : 5
+
+  return { lengthCm, widthCm, heightCm }
 }
 
 // Kiểm tra xem địa chỉ hiển thị trong ô Cascader có khớp với đoạn text nhập vào không

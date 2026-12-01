@@ -27,6 +27,8 @@ interface OrderTabProps {
   isCreatingOrder: boolean
   onCreateOrder: () => void
   onRpaFillSpx: () => void
+  autoSubmitSpx: boolean
+  onToggleAutoSubmitSpx: (checked: boolean) => void
   spxScreenshot: string | null
   spxFilledData: Record<string, any> | null
   spxScreenshotTime: number | null
@@ -34,6 +36,9 @@ interface OrderTabProps {
   activeCustomerPhone: string
   createdOrderCode: string | null
   spxTrackingCode: string | null
+  spxTrackingSynced?: boolean
+  isLinkingTracking?: boolean
+  onRetrySyncTracking?: () => void
   webAppUrl: string
   duplicateCheck: DuplicateCheckResult | null
   isCheckingDuplicate: boolean
@@ -56,6 +61,8 @@ export function OrderTab({
   isCreatingOrder,
   onCreateOrder,
   onRpaFillSpx,
+  autoSubmitSpx,
+  onToggleAutoSubmitSpx,
   spxScreenshot,
   spxFilledData,
   spxScreenshotTime,
@@ -63,6 +70,9 @@ export function OrderTab({
   activeCustomerPhone,
   createdOrderCode,
   spxTrackingCode,
+  spxTrackingSynced = true,
+  isLinkingTracking = false,
+  onRetrySyncTracking,
   webAppUrl,
   duplicateCheck,
   isCheckingDuplicate,
@@ -285,6 +295,50 @@ export function OrderTab({
               />
             </div>
           </div>
+
+          <div className="mt-2">
+            <label className="block text-slate-500 font-medium mb-1">
+              Kích thước đơn hàng (cm) <span className="text-[10px] font-normal text-slate-400">— mặc định Rộng 50, Cao 5</span>:
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="Dài (cm)"
+                  value={orderDraft.lengthCm ?? ''}
+                  onChange={(e) => {
+                    const val = e.target.value.trim()
+                    setOrderDraft({
+                      ...orderDraft,
+                      lengthCm: val === '' ? undefined : Number(val),
+                    })
+                  }}
+                  className="w-full border border-slate-300 rounded px-2 py-1 text-slate-800"
+                />
+              </div>
+              <div>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Rộng (cm)"
+                  value={orderDraft.widthCm}
+                  onChange={(e) => setOrderDraft({ ...orderDraft, widthCm: Number(e.target.value) })}
+                  className="w-full border border-slate-300 rounded px-2 py-1 text-slate-800"
+                />
+              </div>
+              <div>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Cao (cm)"
+                  value={orderDraft.heightCm}
+                  onChange={(e) => setOrderDraft({ ...orderDraft, heightCm: Number(e.target.value) })}
+                  className="w-full border border-slate-300 rounded px-2 py-1 text-slate-800"
+                />
+              </div>
+            </div>
+          </div>
         </div>
 
         <div className="pt-2 space-y-2">
@@ -322,17 +376,34 @@ export function OrderTab({
             <span className="text-[11px] font-bold text-slate-600 uppercase block">
               Phương án 2 (RPA Tự điền Form SPX):
             </span>
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-700 font-medium cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoSubmitSpx}
+                onChange={(e) => onToggleAutoSubmitSpx(e.target.checked)}
+                className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+              />
+              <span>Tự động bấm nút &ldquo;Tạo đơn&rdquo; trên SPX &amp; tự bắt mã vận đơn</span>
+            </label>
             <button
               type="button"
               onClick={onRpaFillSpx}
               className="w-full bg-linear-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-bold text-xs py-2.5 px-3 rounded-lg shadow-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-              title="Chuyển thẳng sang tab SPX bạn đã đăng nhập, tự động điền form và giữ nguyên tab để kiểm tra (chưa bấm nút tạo đơn)"
+              title={
+                autoSubmitSpx
+                  ? 'Mở tab SPX, tự động điền form, tự bấm Tạo đơn và lấy mã vận đơn lưu về hệ thống'
+                  : 'Mở tab SPX, tự động điền form và giữ tab để tự kiểm tra'
+              }
             >
               <ExternalLink className="w-3.5 h-3.5 text-white" />
-              🚀 Điền tự động vào cổng SPX (Giữ tab kiểm tra)
+              {autoSubmitSpx
+                ? '🚀 Điền đơn & Tạo đơn trên SPX'
+                : '🚀 Điền tự động vào cổng SPX (Giữ tab kiểm tra)'}
             </button>
             <p className="text-[10px] text-slate-500 italic text-center">
-              Vào thẳng single-order/create ➔ Tự điền Tên, SĐT, Địa chỉ, COD & Hàng hóa ➔ Chụp ảnh màn hình ➔ Giữ nguyên tab (chưa bấm tạo đơn).
+              {autoSubmitSpx
+                ? 'Vào single-order/create ➔ Điền Tên, SĐT, Địa chỉ, COD & Thêm sản phẩm ➔ Tự bấm Tạo đơn ➔ Bắt mã vận đơn SPX lưu về đơn hàng.'
+                : 'Vào thẳng single-order/create ➔ Tự điền Tên, SĐT, Địa chỉ, COD & Hàng hóa ➔ Chụp ảnh màn hình ➔ Giữ nguyên tab (chưa bấm tạo đơn).'}
             </p>
           </div>
 
@@ -368,9 +439,17 @@ export function OrderTab({
                   </span>
                 </div>
                 <div className="flex justify-between items-center pt-0.5 border-t border-slate-100">
-                  <span className="text-slate-500">Nút "Tạo đơn":</span>
-                  <span className="font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded text-[10px]">
-                    🛡️ Chưa bấm (đúng yêu cầu)
+                  <span className="text-slate-500">Nút &ldquo;Tạo đơn&rdquo;:</span>
+                  <span
+                    className={`font-bold px-1.5 py-0.5 rounded text-[10px] ${
+                      spxFilledData?.autoSubmitSpx !== false
+                        ? 'text-emerald-700 bg-emerald-100'
+                        : 'text-amber-700 bg-amber-100'
+                    }`}
+                  >
+                    {spxFilledData?.autoSubmitSpx !== false
+                      ? '🚀 Tự động bấm (đang bắt mã vận đơn)'
+                      : '🛡️ Chưa bấm (giữ tab kiểm tra)'}
                   </span>
                 </div>
               </div>
@@ -399,7 +478,9 @@ export function OrderTab({
           <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-800 space-y-2">
             <p className="font-bold flex items-center gap-1.5 text-emerald-900">
               <Check className="w-4 h-4 text-emerald-600" />
-              Đã hoàn tất xử lý & đồng bộ đơn hàng!
+              {createdOrderCode && spxTrackingCode && !spxTrackingSynced
+                ? 'Đã lấy mã SPX nhưng chưa gắn được lên Web Quản Lý!'
+                : 'Đã hoàn tất xử lý & đồng bộ đơn hàng!'}
             </p>
             {createdOrderCode && (
               <div className="bg-white p-2 rounded border border-emerald-100 flex items-center justify-between">
@@ -422,10 +503,26 @@ export function OrderTab({
                   </span>
                   <span className="font-bold text-sm text-amber-700">{spxTrackingCode}</span>
                 </div>
-                <span className="text-[10px] font-semibold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">
-                  Shopee Xpress
+                <span
+                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                    spxTrackingSynced
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {spxTrackingSynced ? 'Đã gắn vào đơn' : 'Chưa gắn vào đơn'}
                 </span>
               </div>
+            )}
+            {createdOrderCode && spxTrackingCode && !spxTrackingSynced && onRetrySyncTracking && (
+              <button
+                type="button"
+                onClick={onRetrySyncTracking}
+                disabled={isLinkingTracking}
+                className="w-full bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-semibold py-1.5 px-3 rounded flex items-center justify-center gap-1.5 transition-colors cursor-pointer text-xs shadow-xs"
+              >
+                {isLinkingTracking ? 'Đang gắn mã vận đơn...' : `Gắn mã ${spxTrackingCode} vào ${createdOrderCode}`}
+              </button>
             )}
             {createdOrderCode && (
               <a

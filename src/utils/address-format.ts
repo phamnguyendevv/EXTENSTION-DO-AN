@@ -135,6 +135,9 @@ export function buildOrderDraftFromAnalysis(
     detailAddress: targetDetail,
     codAmount: totalCod,
     weightGram: prev.weightGram > 0 ? prev.weightGram : 1000,
+    widthCm: prev.widthCm > 0 ? prev.widthCm : 50,
+    heightCm: prev.heightCm > 0 ? prev.heightCm : 5,
+    lengthCm: prev.lengthCm,
     notes: data.summary || (isSameCustomer ? prev.notes : ''),
     addressType: calculatedType,
   }
